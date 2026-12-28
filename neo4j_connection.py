@@ -1,3 +1,4 @@
+
 import os
 from neo4j import GraphDatabase
 from dotenv import load_dotenv
@@ -11,13 +12,31 @@ PASSWORD = os.getenv("NEO4J_PASSWORD")
 
 def get_driver():
     if not all((URI, USERNAME, PASSWORD)):
-        raise ValueError("Missing Neo4j settings in .env")
-    return GraphDatabase.driver(
-        connection_timeout=5,
-        max_transaction_retry_time=5,
-        uri=URI,
-        auth=(USERNAME, PASSWORD),
-    )
+        raise RuntimeError("Missing Neo4j settings in .env")
+
+    driver = None
+
+    try:
+        driver = GraphDatabase.driver(
+            connection_timeout=5,
+            max_transaction_retry_time=5,
+            uri=URI,
+            auth=(USERNAME, PASSWORD),
+        )
+
+        driver.verify_connectivity()
+        return driver
+
+    except Exception as exc:
+        if driver is not None:
+            try:
+                driver.close()
+            except Exception:
+                pass
+
+        raise RuntimeError(
+            "Neo4j connection failed. Check .env, Aura status and network."
+        ) from exc
 
 
 def test_connection():
@@ -32,7 +51,9 @@ def test_connection():
             # Use the default database
             with driver.session() as session:
 
-                result = session.run("RETURN 'Hello Neo4j!' AS message")
+                result = session.run(
+                    "RETURN 'Hello Neo4j!' AS message"
+                )
 
                 print(result.single()["message"])
 
@@ -42,7 +63,8 @@ def test_connection():
 
     except Exception as e:
         raise SystemExit(
-            f"Connection failed ({type(e).__name__}). Check .env, Aura status and network."
+            f"Connection failed ({type(e).__name__}). "
+            "Check .env, Aura status and network."
         )
 
 

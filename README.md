@@ -1,3 +1,4 @@
+
 # Tamil Nadu Paddy Agricultural Schemes Advisor
 
 A Streamlit chatbot for exploring historical paddy schemes listed on the [TNAU Agritech Portal](https://agritech.tnau.ac.in/expert_system/paddy/Schemes.html#cs). Users can ask questions in English, Tamil and Tanglish, inspect retrieved facts, and explore scheme relationships in Neo4j.
@@ -61,7 +62,7 @@ NEO4J_URI=neo4j+s://YOUR_INSTANCE_ID.databases.neo4j.io
 NEO4J_USERNAME=neo4j
 NEO4J_PASSWORD=YOUR_DATABASE_PASSWORD
 OPENAI_API_KEY=YOUR_OPENAI_API_KEY
-OPENAI_MODEL=gpt-5.4-mini
+OPENAI_MODEL=gpt-4o-mini
 ```
 
 Use the Aura database connection URI. Run the connection check and confirm the database name. All Neo4j calls use the account's default database. Use the database connection URI, not the web console address.
@@ -91,10 +92,9 @@ Repeat the question with each configuration. Submit a new question after changin
 
 Open **Knowledge Graph Explorer**, choose NFSM, and filter by PROVIDES to see its benefits. Rankings are relevance indicators, not probabilities. Include the scheme name in each question.
 
-
 ## Reliability checks
 
-Run `python -m unittest -v test_pipeline` from this directory. The 12 tests use the included snapshot, real local ChromaDB and BM25, simulated Neo4j responses and simulated OpenAI failures. No live inference is required. They check ranking, duplicate removal, database failures, missing keys, stale graph data, disabled retrieval, unknown citations and Streamlit rendering.
+Run `python -m unittest -v test_pipeline` from this directory. The 14 tests use the included snapshot, real local ChromaDB and BM25, simulated Neo4j responses and simulated OpenAI failures. No live inference is required. They check ranking, duplicate removal, database failures, missing keys, stale graph data, disabled retrieval, unknown citations and Streamlit rendering.
 
 | Condition | Expected behaviour |
 |---|---|
@@ -113,4 +113,4 @@ This small English dataset uses lexical matching. Translations, rankings and gen
 
 ## Verification record
 
-An isolated local run with Neo4j Community 5.26, ChromaDB and BM25 loaded 21 schemes, 127 graph nodes, 124 relationships and 124 document chunks. For “NFSM transplanter subsidy”, all three channels ranked S42 first. Its combined score was 0.032787. This is a single retrieval example, not a measure of overall accuracy. All 12 regression tests passed. The verification run did not use a paid OpenAI request.
+An isolated local run with Neo4j Community 5.26, ChromaDB and BM25 loaded 21 schemes, 127 graph nodes, 124 relationships and 124 document chunks. For “NFSM transplanter subsidy”, all three channels ranked S42 first. Its combined score was 0.032787. This is a single retrieval example, not a measure of overall accuracy. All 12 original regression tests passed in that recorded run. Two additional failure tests have since been added; rerun the suite to verify the updated code. The verification run did not use a paid OpenAI request.

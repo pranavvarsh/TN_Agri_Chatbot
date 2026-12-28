@@ -1,37 +1,59 @@
 import re
 from neo4j_connection import get_driver
 
-
-DATABASE = "c0ca9882"
-
-
 # Step 1: Remove common words
 STOP_WORDS = {
-    "what", "is", "the", "for", "a", "an",
-    "of", "in", "on", "to", "and", "are",
-    "how", "much", "can", "i", "get",
-    "under", "this", "that", "about",
-    "tell", "me", "please", "do", "does",
-    "who", "which", "scheme", "schemes",
-    "subsidy", "subsidies", "benefit",
-    "benefits", "incentive", "amount",
-    "eligibility", "eligible", "contact",
-    "officer", "available", "provide"
+    "what",
+    "is",
+    "the",
+    "for",
+    "a",
+    "an",
+    "of",
+    "in",
+    "on",
+    "to",
+    "and",
+    "are",
+    "how",
+    "much",
+    "can",
+    "i",
+    "get",
+    "under",
+    "this",
+    "that",
+    "about",
+    "tell",
+    "me",
+    "please",
+    "do",
+    "does",
+    "who",
+    "which",
+    "scheme",
+    "schemes",
+    "subsidy",
+    "subsidies",
+    "benefit",
+    "benefits",
+    "incentive",
+    "amount",
+    "eligibility",
+    "eligible",
+    "contact",
+    "officer",
+    "available",
+    "provide",
 }
 
 
 # Step 2: Extract keywords
 def extract_keywords(question):
 
-    words = re.findall(
-        r"[a-z0-9]+",
-        question.lower()
-    )
+    words = re.findall(r"[a-z0-9]+", question.lower())
 
-    keywords = [
-        word for word in words
-        if word not in STOP_WORDS and len(word) > 2
-    ]
+    keywords = [word for word in words if word not in STOP_WORDS and len(word) > 2]
 
     return list(dict.fromkeys(keywords))
 
@@ -77,7 +99,22 @@ def search_graph(question, limit=5):
     if not keywords:
         return []
 
-    query = """
+    try:
+        with get_driver() as driver:
+
+            with driver.session() as session:
+
+                results = session.run(
+                    SEARCH_QUERY, keywords=keywords, relationships=relationships, limit=limit
+                )
+
+                return [record.data() for record in results]
+
+    except Exception as exc:
+        raise RuntimeError("Neo4j search failed. Check Aura and credentials.") from exc
+
+
+SEARCH_QUERY = """
     MATCH (s:Scheme)-[]->(seed)
 
     WITH s,
@@ -125,20 +162,6 @@ def search_graph(question, limit=5):
     LIMIT $limit
     """
 
-    with get_driver() as driver:
-
-        with driver.session(database=DATABASE) as session:
-
-            results = session.run(
-                query,
-                keywords=keywords,
-                relationships=relationships,
-                limit=limit
-            )
-
-            return [record.data() for record in results]
-
-
 # Step 5: Test graph retrieval
 if __name__ == "__main__":
 
@@ -152,7 +175,10 @@ if __name__ == "__main__":
     print("\nIdentified Relationships:")
     print(identify_relationships(question))
 
-    results = search_graph(question)
+    try:
+        results = search_graph(question)
+    except RuntimeError as exc:
+        raise SystemExit(str(exc))
 
     print("\nKnowledge Graph Results:\n")
 

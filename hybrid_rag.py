@@ -1,168 +1,96 @@
-from vector_db import search_schemes
-from graph_retrieval import search_graph
+"""Rank and merge results from independently switchable sources."""
+
+import math, re
+from collections import Counter
 
 
-# Step 1: Hybrid retrieval function
-def hybrid_search(
-    question,
-    use_vector=True,
-    use_graph=True,
-    top_k=5
-):
+def retrieve(query, vec=True, lex=True, kg=True, k=5, w=0.55):
+    import vector_db as db
 
-    if not use_vector and not use_graph:
-        return []
 
-    combined_results = {}
+    lookup = dict(zip(db.ids, db.metadata))
+    channels = {}
+    warnings = []
+    size = max(12, 3 * k)
+    if vec:
+        try:
+            channels["ChromaDB"] = [
+                (r["id"], r["similarity"], None)
+                for r in db.search_schemes(query, len(db.ids))
+            ]
+        except Exception as exc:
+            warnings.append(
+                f"ChromaDB unavailable ({type(exc).__name__}). Try Rebuild index."
+            )
+    if lex:
+        try:
+            scores = bm25(query, db.documents)
+            channels["BM25"] = sorted(
+                [(i, s, None) for i, s in zip(db.ids, scores) if s > 0],
+                key=lambda x: -x[1],
+            )
+        except Exception as exc:
+            warnings.append(
+                f"BM25 unavailable ({type(exc).__name__}). Check schemes.md."
+            )
+    if kg:
+        try:
+            from graph_retrieval import search_graph
+            hits = []
+            for row in search_graph(query, limit=size):
+                uid = row["id"]
+                if uid not in lookup or any(
+                    lookup[uid][key] != row[key]
+                    for key in ("content", "scheme", "scope", "category")
+                ):
+                    raise ValueError("Graph snapshot mismatch")
+                hits.append((uid, row["score"], row["relationship"]))
+            channels["Neo4j"] = hits
+        except ValueError:
+            warnings.append(
+                "Neo4j data mismatch. Rebuild from the same Markdown snapshot."
+            )
+        except Exception as exc:
+            warnings.append(
+                f"Neo4j unavailable ({type(exc).__name__}). Check Aura and credentials."
+            )
+    pool = {}
+    both = "BM25" in channels and "ChromaDB" in channels
+    for name, items in channels.items():
+        weight = {"BM25": 1 - w, "ChromaDB": w}.get(name, 1) if both else 1
+        for rank, (uid, score, rel) in enumerate(items[:size], 1):
+            item = pool.setdefault(uid, dict(lookup[uid], id=uid, rrf=0.0, scores={}))
+            item["rrf"] += weight / (60 + rank)
+            item["scores"][name] = float(score)
+            if rel:
+                item["relationship"] = rel
+    return sorted(pool.values(), key=lambda r: -r["rrf"])[:k], warnings, list(channels)
 
-    # Reciprocal Rank Fusion constant
-    rrf_k = 60
 
-    # Step 2: ChromaDB retrieval
-    if use_vector:
+def tokens(text):
+    return re.findall(r"[a-z0-9]+", text.lower())
 
-        vector_results = search_schemes(
-            question,
-            top_k=top_k * 2
-        )
 
-        for rank, result in enumerate(
-            vector_results,
-            start=1
-        ):
-
-            fact_id = result["id"]
-
-            combined_results[fact_id] = {
-                "id": fact_id,
-                "scheme": result["metadata"]["scheme"],
-                "scope": result["metadata"]["scope"],
-                "category": result["metadata"]["category"],
-                "content": result["metadata"]["content"],
-                "vector_score": result["similarity"],
-                "graph_score": None,
-                "rrf_score": 1 / (rrf_k + rank),
-                "sources": ["ChromaDB"]
-            }
-
-    # Step 3: Neo4j retrieval
-    if use_graph:
-
-        graph_results = search_graph(
-            question,
-            limit=top_k * 2
-        )
-
-        for rank, result in enumerate(
-            graph_results,
-            start=1
-        ):
-
-            fact_id = result["id"]
-
-            if fact_id in combined_results:
-
-                combined_results[fact_id]["rrf_score"] += (
-                    1 / (rrf_k + rank)
+def bm25(query, docs):
+    bags = [Counter(tokens(d)) for d in docs]
+    avg = sum(map(lambda b: sum(b.values()), bags)) / len(bags)
+    scores = [0.0] * len(bags)
+    for word in set(tokens(query)):
+        df = sum(word in b for b in bags)
+        idf = math.log(1 + (len(bags) - df + 0.5) / (df + 0.5))
+        for i, b in enumerate(bags):
+            n = b[word]
+            if n:
+                scores[i] += (
+                    idf * n * 2.5 / (n + 1.5 * (0.25 + 0.75 * sum(b.values()) / avg))
                 )
-
-                combined_results[fact_id]["graph_score"] = (
-                    result["score"]
-                )
-
-                combined_results[fact_id]["sources"].append(
-                    "Neo4j"
-                )
-
-            else:
-
-                combined_results[fact_id] = {
-                    "id": fact_id,
-                    "scheme": result["scheme"],
-                    "scope": result["scope"],
-                    "category": result["category"],
-                    "content": result["content"],
-                    "vector_score": None,
-                    "graph_score": result["score"],
-                    "rrf_score": 1 / (rrf_k + rank),
-                    "sources": ["Neo4j"]
-                }
-
-    # Step 4: Sort the combined results
-    ranked_results = sorted(
-        combined_results.values(),
-        key=lambda item: item["rrf_score"],
-        reverse=True
-    )
-
-    return ranked_results[:top_k]
+    return scores
 
 
-# Step 5: Create context for the LLM
-def build_context(results):
-
-    if not results:
-        return ""
-
-    context_parts = []
-
-    for result in results:
-
-        context_parts.append(
-            f"Source ID: [{result['id']}]\n"
-            f"Scheme: {result['scheme']}\n"
-            f"Scope: {result['scope']}\n"
-            f"Category: {result['category']}\n"
-            f"Information: {result['content']}\n"
-        )
-
-    return "\n".join(context_parts)
-
-
-# Step 6: Test the hybrid retrieval
 if __name__ == "__main__":
-
-    question = "What is the NFSM transplanter subsidy?"
-
-    print("\nUSER QUESTION")
-    print(question)
-
-    results = hybrid_search(
-        question,
-        use_vector=True,
-        use_graph=True,
-        top_k=5
-    )
-
-    print("\nHYBRID RAG RESULTS\n")
-
-    for index, result in enumerate(results, 1):
-
-        print(f"Result {index}")
-
-        print("ID:", result["id"])
-
-        print("Scheme:", result["scheme"])
-
-        print("Category:", result["category"])
-
-        print("Content:", result["content"])
-
-        print("Sources:", ", ".join(result["sources"]))
-
-        print("Vector Score:", result["vector_score"])
-
-        print("Graph Score:", result["graph_score"])
-
-        print(
-            "RRF Score:",
-            round(result["rrf_score"], 6)
-        )
-
-        print("-" * 60)
-
-    print("\nCONTEXT FOR HUGGING FACE LLM\n")
-
-    context = build_context(results)
-
-    print(context)
+    rows, notes, channels = retrieve("NFSM transplanter subsidy")
+    print("Active:", channels)
+    for note in notes:
+        print(note)
+    for r in rows:
+        print(r["id"], r["content"], r["scores"], r["rrf"])

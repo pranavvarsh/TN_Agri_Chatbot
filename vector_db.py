@@ -5,16 +5,13 @@ from pathlib import Path
 
 os.environ["ANONYMIZED_TELEMETRY"] = "False"
 
-import chromadb
-from sklearn.feature_extraction.text import TfidfVectorizer
 
+from sklearn.feature_extraction.text import TfidfVectorizer
 
 # Step 1: Read the Markdown file
 BASE_DIR = Path(__file__).resolve().parent
 
-markdown = (BASE_DIR / "schemes.md").read_text(
-    encoding="utf-8"
-)
+markdown = (BASE_DIR / "schemes.md").read_text(encoding="utf-8")
 
 print("Markdown file loaded successfully!")
 
@@ -32,83 +29,88 @@ for section in sections:
 
     scope, scheme_name = title.split(" | ", 1)
 
-    facts = re.findall(
-        r"^- \*\*(\w+)\*\* (.+)$",
-        body,
-        re.MULTILINE
-    )
+    facts = re.findall(r"^- \*\*(\w+)\*\* (.+)$", body, re.MULTILINE)
 
     for category, content in facts:
 
-        document = (
-            f"{scheme_name}. "
-            f"{category}: {content}"
-        )
+        document = f"{scheme_name}. " f"{category}: {content}"
 
         documents.append(document)
 
-        metadata.append({
-            "scheme": scheme_name,
-            "scope": scope,
-            "category": category,
-            "content": content
-        })
+        metadata.append(
+            {
+                "scheme": scheme_name,
+                "scope": scope,
+                "category": category,
+                "content": content,
+            }
+        )
 
         ids.append(f"S{len(documents)}")
 
 
+if not documents:
+    raise ValueError("Empty dataset. Run python scrape.py")
 print("Total schemes:", len(sections))
 print("Total chunks:", len(documents))
 
 
-# Step 3: Convert documents into vectors
-vectorizer = TfidfVectorizer(
-    ngram_range=(1, 2),
-    sublinear_tf=True
-)
+collection = None
+index_error = None
+try:
+    import chromadb
 
-vectors = vectorizer.fit_transform(documents)
+    # Step 3: Convert documents into vectors
+    vectorizer = TfidfVectorizer(ngram_range=(1, 2), sublinear_tf=True)
 
-embeddings = vectors.toarray().astype("float32").tolist()
+    vectors = vectorizer.fit_transform(documents)
 
-print("Vectorization completed!")
-print("Vector shape:", vectors.shape)
+    embeddings = vectors.toarray().astype("float32").tolist()
+
+    print("Vectorization completed!")
+    print("Vector shape:", vectors.shape)
+
+    # Step 4: Create persistent ChromaDB
+    client = chromadb.PersistentClient(
+        path=os.getenv("CHROMA_PATH") or str(BASE_DIR / "chroma_db")
+    )
+
+    snapshot = hashlib.sha256(markdown.encode("utf-8")).hexdigest()[:12]
+
+    collection = client.get_or_create_collection(
+        name=f"tn_agri_schemes_{snapshot}",
+        embedding_function=None,
+        metadata={"hnsw:space": "cosine"},
+    )
+
+    # Step 5: Store vectors in ChromaDB
+    collection.upsert(
+        ids=ids, documents=documents, embeddings=embeddings, metadatas=metadata
+    )
+
+    print("ChromaDB created successfully!")
+    print("Total stored documents:", collection.count())
 
 
-# Step 4: Create persistent ChromaDB
-client = chromadb.PersistentClient(
-    path=str(BASE_DIR / "chroma_db")
-)
-
-snapshot = hashlib.sha256(
-    markdown.encode("utf-8")
-).hexdigest()[:12]
-
-collection = client.get_or_create_collection(
-    name=f"tn_agri_schemes_{snapshot}",
-    embedding_function=None,
-    metadata={"hnsw:space": "cosine"}
-)
+except Exception as exc:
+    collection = None
+    index_error = type(exc).__name__
+    print("ChromaDB unavailable:", index_error)
 
 
-# Step 5: Store vectors in ChromaDB
-collection.upsert(
-    ids=ids,
-    documents=documents,
-    embeddings=embeddings,
-    metadatas=metadata
-)
-
-print("ChromaDB created successfully!")
-print("Total stored documents:", collection.count())
+def ready():
+    try:
+        return collection is not None and collection.count() == len(ids)
+    except Exception:
+        return False
 
 
 # Step 6: Retrieve relevant documents
 def search_schemes(question, top_k=3):
 
-    query_vector = vectorizer.transform(
-        [question]
-    )
+    if not ready():
+        raise RuntimeError("Rebuild ChromaDB")
+    query_vector = vectorizer.transform([question])
 
     if query_vector.nnz == 0:
         return []
@@ -116,11 +118,7 @@ def search_schemes(question, top_k=3):
     results = collection.query(
         query_embeddings=query_vector.toarray().tolist(),
         n_results=min(top_k, collection.count()),
-        include=[
-            "documents",
-            "metadatas",
-            "distances"
-        ]
+        include=["documents", "metadatas", "distances"],
     )
 
     matches = []
@@ -130,12 +128,14 @@ def search_schemes(question, top_k=3):
         similarity = 1 - results["distances"][0][i]
 
         if similarity > 0:
-            matches.append({
-                "id": results["ids"][0][i],
-                "document": document,
-                "metadata": results["metadatas"][0][i],
-                "similarity": similarity
-            })
+            matches.append(
+                {
+                    "id": results["ids"][0][i],
+                    "document": document,
+                    "metadata": results["metadatas"][0][i],
+                    "similarity": similarity,
+                }
+            )
 
     return matches
 
@@ -143,6 +143,10 @@ def search_schemes(question, top_k=3):
 # Step 7: Test the vector database
 if __name__ == "__main__":
 
+    if not ready():
+        raise SystemExit(
+            "ChromaDB unavailable. Check installation and folder permissions."
+        )
     question = "NFSM transplanter subsidy"
 
     print("\nUser Question:", question)

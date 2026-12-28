@@ -2,9 +2,8 @@ import re
 from pathlib import Path
 from neo4j_connection import get_driver
 
-
 # Step 1: Define database name
-DATABASE = "c0ca9882"
+
 
 BASE_DIR = Path(__file__).resolve().parent
 
@@ -21,16 +20,14 @@ RELATIONSHIPS = {
     "Price": ("Price", "HAS_PRICE"),
     "Hire": ("HireCharge", "HAS_HIRE_CHARGE"),
     "Priority": ("Priority", "HAS_PRIORITY"),
-    "Details": ("Detail", "HAS_DETAIL")
+    "Details": ("Detail", "HAS_DETAIL"),
 }
 
 
 # Step 3: Read Markdown file
 def read_markdown():
 
-    markdown = (BASE_DIR / "schemes.md").read_text(
-        encoding="utf-8"
-    )
+    markdown = (BASE_DIR / "schemes.md").read_text(encoding="utf-8")
 
     sections = markdown.split("\n## ")[1:]
 
@@ -50,21 +47,19 @@ def extract_data():
 
         scope, scheme_name = title.split(" | ", 1)
 
-        facts = re.findall(
-            r"^- \*\*(\w+)\*\* (.+)$",
-            body,
-            re.MULTILINE
-        )
+        facts = re.findall(r"^- \*\*(\w+)\*\* (.+)$", body, re.MULTILINE)
 
         for category, content in facts:
 
-            records.append({
-                "id": f"S{len(records) + 1}",
-                "scheme": scheme_name,
-                "scope": scope,
-                "category": category,
-                "content": content
-            })
+            records.append(
+                {
+                    "id": f"S{len(records) + 1}",
+                    "scheme": scheme_name,
+                    "scope": scope,
+                    "category": category,
+                    "content": content,
+                }
+            )
 
     return records
 
@@ -76,10 +71,7 @@ def create_graph(tx, records):
 
         node_label, relationship = mapping
 
-        rows = [
-            record for record in records
-            if record["category"] == category
-        ]
+        rows = [record for record in records if record["category"] == category]
 
         if not rows:
             continue
@@ -115,9 +107,7 @@ def build_knowledge_graph():
 
     print("Total facts extracted:", len(records))
 
-    unknown = {
-        row["category"] for row in records
-    } - set(RELATIONSHIPS)
+    unknown = {row["category"] for row in records} - set(RELATIONSHIPS)
 
     if unknown:
         raise ValueError(f"Unknown categories: {unknown}")
@@ -128,12 +118,9 @@ def build_knowledge_graph():
 
         print("Connected to Neo4j!")
 
-        with driver.session(database=DATABASE) as session:
+        with driver.session() as session:
 
-            session.execute_write(
-                create_graph,
-                records
-            )
+            session.execute_write(create_graph, records)
 
             print("\nKnowledge Graph created successfully!")
 
@@ -160,12 +147,14 @@ def build_knowledge_graph():
                 RETURN count(r) AS total
             """)
 
-            print(
-                "Total Relationships:",
-                result.single()["total"]
-            )
+            print("Total Relationships:", result.single()["total"])
 
 
 # Step 7: Run the program
 if __name__ == "__main__":
-    build_knowledge_graph()
+    try:
+        build_knowledge_graph()
+    except Exception as exc:
+        raise SystemExit(
+            f"Graph build failed ({type(exc).__name__}). Check schemes.md and Neo4j write access."
+        )
